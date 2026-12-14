@@ -45,7 +45,49 @@ python3 -m playwright install chromium        # add --with-deps on a fresh machi
 make test
 ```
 
-GitHub Actions runs `make test` on every push (`.github/workflows/test.yml`).
+[GitHub Actions](../.github/workflows/test.yml) runs `make test` and two independent Blink jobs
+on pull requests, pushes to `main` and manual runs. Both QEMU jobs run the bundled script using TCG.
+A failure on one profile leaves the other running so both results remain available.
+
+### Blink in QEMU
+
+On a [Linux host](01-install-linux.md) with the build tools installed, prepare the dependencies once
+and choose a profile. Each invocation boots a fresh Debian guest with no network interface.
+
+```sh
+make deps
+make blink PROFILE=pcie
+make blink PROFILE=m2    # also the default for make blink
+```
+
+| Profile | Board | Model level | Expected LED vector for five cycles | Final vector |
+|---|---|---|---|---|
+| `pcie` | ulx5-PCIe-1x | `target` | `0x01 → 0x00` (LED0) | `0x00` |
+| `m2` | ULX5M-M2 v002 | `led_only` | `0x03 → 0x01` (LED1, LED0 shows link) | `0x01` |
+
+Both cases use the Python model. The M.2 Blink test explicitly selects `led_only`. An interactive
+`./emu.sh --profile m2` defaults to `target`. See [the register map](REGISTER_MAP.md) for the differences.
+
+To check a Blink script from another checkout, pass its path on the make command line:
+
+```sh
+make blink PROFILE=pcie SCRIPT="/absolute/path/to/blink.py"
+make blink PROFILE=m2 SCRIPT="/absolute/path/to/blink.py"
+```
+
+Relative paths are resolved in the simulator root. Without `SCRIPT=`, the input is
+[guest/blink.py](../guest/blink.py). An explicitly empty, missing or unreadable input fails the check.
+The runner copies only the selected script into a private directory. The guest runs it as
+`/opt/emu/blink.py --hz 5 --count 5 --verify` with Python 3 and the simulator's
+[bar.py](../guest/bar.py). No other files from the external directory are installed.
+The guest reports both SHA-256 digests before execution. The host compares them with the selected
+files, checks for a single success marker and requires a clean emulator exit. This detects accidental
+file substitution. It is not a security guarantee against hostile guest code.
+
+The card trace must show the expected profile, level and exactly eleven 32-bit write/read pairs
+at BAR0 + `0x100`. Each read samples the resolved LED vector. The last write repeats OFF.
+The first and last writes must be 0.9–3.0 seconds apart on the host. The unit tests check each
+deadline with a fake clock. Hardware timing needs a pin measurement.
 
 ### Backend selection and the comparison table (`tests/test_backends.py`)
 
